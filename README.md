@@ -141,7 +141,7 @@ CodeOrbit AI is an intelligent assistant that:
 4. Preview and download
 
 ## Live Demo 
-https://codeorbitai-3pgmpb6zbiflsd5zusvblg.streamlit.app/
+https://codeorbitai-m9a9nhiwbqk3elue96bzcd.streamlit.app/
 ---
 
 ## 📝 License
