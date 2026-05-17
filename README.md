@@ -164,7 +164,7 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 ## 📧 Contact
 
 - **GitHub Issues:** [Report a bug](https://github.com/samratm2112-cmyk/CodeOrbit_AI/issues)
-- **Email:** samratm2105@gmail.com
+- **Email:** rrakshitha646@gmail.com
 - 
 ---
 
