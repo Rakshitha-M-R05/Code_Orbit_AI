@@ -3,10 +3,9 @@ AI Chat Service with Groq API
 Handles repository-aware question answering using Groq models and RAG retrieval
 """
 
-import os
+import asyncio
 import time
 from typing import List, Optional, Dict, Any
-from datetime import datetime
 from groq import Groq
 
 from shared.logger import logger
@@ -30,7 +29,7 @@ class ChatService:
     
     Features:
     - Configurable Groq LLM integration
-    - Line-numbered code chunking & similarity retrieval (RAG)
+    - Semantic vector search (Sentence-Transformers + FAISS) with TF-IDF fallback
     - Exact line-level source attribution with similarity scores
     - Repository understanding
     """
@@ -39,6 +38,8 @@ class ChatService:
         """Initialize chat service with Groq client"""
         logger.info("ChatService initialized with Groq API")
         self.client = None
+        self._embedder = None
+        self._index_cache: Dict[str, Dict[str, Any]] = {}
         self._initialize_client()
     
     def _initialize_client(self):
@@ -95,12 +96,14 @@ class ChatService:
             analysis = repository_cache[chat_query.repo_id]
             logger.info(f"[CACHE HIT] Successfully retrieved analysis for '{chat_query.repo_id}'")
             
-            # Retrieve top relevant code chunks with exact line numbers
+            # Retrieve top relevant code chunks without blocking the event loop
             top_k = max(chat_query.max_results, settings.max_context_chunks)
-            relevant_chunks = self._retrieve_relevant_chunks(
-                analysis=analysis,
-                question=chat_query.question,
-                top_k=top_k
+            relevant_chunks = await asyncio.to_thread(
+                self._retrieve_relevant_chunks,
+                chat_query.repo_id,
+                analysis,
+                chat_query.question,
+                top_k,
             )
             
             # Build context from repository analysis + retrieved chunks
@@ -171,14 +174,70 @@ class ChatService:
 
         return chunks
 
-    def _retrieve_relevant_chunks(
+    def _get_embedder(self):
+        """Load the embedding model once (first use downloads ~90 MB)."""
+        if self._embedder is None:
+            from sentence_transformers import SentenceTransformer
+            logger.info("Loading embedding model all-MiniLM-L6-v2 ...")
+            self._embedder = SentenceTransformer("all-MiniLM-L6-v2", device="cpu")
+        return self._embedder
+
+    def _get_or_build_index(self, repo_id: str, analysis):
+        """Build a FAISS index for a repo once, then reuse it."""
+        if repo_id in self._index_cache:
+            return self._index_cache[repo_id]
+
+        import faiss
+        chunks = self._chunk_repository_files(analysis)[: settings.max_embed_chunks]
+        if not chunks:
+            return None
+
+        texts = [f"File: {c['file_path']}\n{c['content']}" for c in chunks]
+        vectors = self._get_embedder().encode(
+            texts,
+            batch_size=64,
+            normalize_embeddings=True,   # makes inner product = cosine similarity
+            convert_to_numpy=True,
+            show_progress_bar=False,
+        ).astype("float32")
+
+        index = faiss.IndexFlatIP(vectors.shape[1])
+        index.add(vectors)
+
+        entry = {"index": index, "chunks": chunks}
+        self._index_cache[repo_id] = entry
+        logger.info(f"Built FAISS index with {len(chunks)} chunks for {repo_id}")
+        return entry
+
+    def _semantic_retrieve(self, repo_id: str, analysis, question: str, top_k: int) -> List[Dict[str, Any]]:
+        """Retrieve top-k chunks via FAISS dense vector similarity."""
+        entry = self._get_or_build_index(repo_id, analysis)
+        if entry is None:
+            return []
+
+        q = self._get_embedder().encode(
+            [question], normalize_embeddings=True, convert_to_numpy=True
+        ).astype("float32")
+
+        scores, ids = entry["index"].search(q, min(top_k, len(entry["chunks"])))
+
+        results = []
+        for score, i in zip(scores[0], ids[0]):
+            if i < 0 or score < 0.2:
+                continue
+            item = dict(entry["chunks"][i])
+            item["relevance_score"] = round(float(score), 4)
+            results.append(item)
+        return results
+
+    def _tfidf_retrieve(
         self,
         analysis,
         question: str,
         top_k: int = 5
     ) -> List[Dict[str, Any]]:
         """
-        Retrieve top-k code chunks using TF-IDF cosine similarity with exact line citations.
+        Retrieve top-k code chunks using TF-IDF cosine similarity as a fallback.
         """
         chunks = self._chunk_repository_files(analysis)
         if not chunks:
@@ -219,6 +278,23 @@ class ChatService:
                     scored_chunks.append(item)
             scored_chunks.sort(key=lambda x: x["relevance_score"], reverse=True)
             return scored_chunks[:top_k]
+
+    def _retrieve_relevant_chunks(
+        self,
+        repo_id: str,
+        analysis,
+        question: str,
+        top_k: int = 5
+    ) -> List[Dict[str, Any]]:
+        """Semantic search first, TF-IDF as a fallback."""
+        if settings.use_embeddings:
+            try:
+                results = self._semantic_retrieve(repo_id, analysis, question, top_k)
+                if results:
+                    return results
+            except Exception as e:
+                logger.warning(f"Semantic retrieval failed, using TF-IDF: {e}")
+        return self._tfidf_retrieve(analysis, question, top_k)
 
     def _build_repository_context(
         self,

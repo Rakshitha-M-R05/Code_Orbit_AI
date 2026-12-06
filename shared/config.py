@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     groq_api_key: Optional[str] = None
     groq_model: str = "openai/gpt-oss-20b"
     
+    # Semantic retrieval
+    use_embeddings: bool = True
+    max_embed_chunks: int = 2000
+    
     # GitHub (Optional)
     github_token: str = ""
     
@@ -46,7 +50,7 @@ class Settings(BaseSettings):
     vector_store_path: Path = BASE_DIR / "data" / "vector_stores"
     cache_path: Path = BASE_DIR / "data" / "cache"
     
-    # Repository Storage (no vector database needed)
+    # Repository Storage
     max_chunks_per_file: int = 50
     
     # Repository Analysis
@@ -156,5 +160,3 @@ if hasattr(sys.modules.get('shared.logger'), 'logger'):
         logger.info("✓ Groq API key configured - AI chat features available")
     else:
         logger.warning("⚠️  Groq API key not configured - AI chat features unavailable")
-
-# Made with Bob
