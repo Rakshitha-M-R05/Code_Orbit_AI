@@ -287,7 +287,7 @@ Please provide a helpful answer based on the repository information above."""
                         "content": user_prompt
                     }
                 ],
-                model=settings.groq_model,
+                model="llama-3.1-8b-instant",
                 temperature=settings.temperature,
                 max_tokens=settings.max_tokens,
                 top_p=settings.top_p
