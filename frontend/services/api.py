@@ -13,13 +13,13 @@ class APIClient:
     Client for CodeOrbit AI FastAPI backend
     
     Features:
-    - Centralized API communication
-    - Error handling
-    - Response parsing
-    - Loading state management
+- Centralized API communication
+- Error handling
+- Response parsing
+- Loading state management
     """
     
-    def __init__(self, base_url: str = "https://code-orbit-ai-h961.onrender.com"):
+    def __init__(self, base_url: str = "https://code-orbit-ai-h96j.onrender.com"):
         """
         Initialize API client
         
