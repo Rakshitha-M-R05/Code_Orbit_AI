@@ -13,3 +13,4 @@ aiofiles
 python-multipart
 loguru
 chardet
+scikit-learn

@@ -72,7 +72,7 @@ async def startup_event():
     # Check local AI configuration
     logger.info("AI Configuration:")
     logger.info("  Local embeddings (sentence-transformers) - Ready for offline use")
-    logger.info("  Semantic search and code retrieval - Fully functional")
+    logger.info("Code chunking & TF-IDF similarity retrieval - Active for RAG citations")
     logger.info("  No API keys required - 100% offline operation")
     
     logger.info("=" * 60)

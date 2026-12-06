@@ -637,8 +637,7 @@ def render_chat_interface():
 
     st.markdown("## 💬 Ask Your Repository")
     
-    st.info("💡 Using Groq LLaMA 3 to answer questions about your repository")
-    
+    st.info("💡 Using Groq AI (gpt-oss-20b) to answer questions about your repository")    
     # Suggested questions
     with st.expander("💡 Suggested Questions", expanded=True):
         try:

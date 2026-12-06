@@ -1,6 +1,6 @@
 """
 AI Chat Service with Groq API
-Handles repository-aware question answering using Groq LLaMA models
+Handles repository-aware question answering using Groq models and RAG retrieval
 """
 
 import os
@@ -29,9 +29,9 @@ class ChatService:
     Repository-aware chat service using Groq API
     
     Features:
-    - Groq LLaMA 3 70B integration
-    - Context-aware responses
-    - Source attribution
+    - Configurable Groq LLM integration
+    - Line-numbered code chunking & similarity retrieval (RAG)
+    - Exact line-level source attribution with similarity scores
     - Repository understanding
     """
     
@@ -95,8 +95,16 @@ class ChatService:
             analysis = repository_cache[chat_query.repo_id]
             logger.info(f"[CACHE HIT] Successfully retrieved analysis for '{chat_query.repo_id}'")
             
-            # Build context from repository analysis
-            context = self._build_repository_context(analysis, chat_query.question)
+            # Retrieve top relevant code chunks with exact line numbers
+            top_k = max(chat_query.max_results, settings.max_context_chunks)
+            relevant_chunks = self._retrieve_relevant_chunks(
+                analysis=analysis,
+                question=chat_query.question,
+                top_k=top_k
+            )
+            
+            # Build context from repository analysis + retrieved chunks
+            context = self._build_repository_context(analysis, relevant_chunks)
             
             # Generate answer using Groq
             answer = self._generate_answer_with_groq(
@@ -105,10 +113,10 @@ class ChatService:
                 repo_name=analysis.metadata.name
             )
             
-            # Build source references from relevant files
+            # Build source references from retrieved chunks
             sources = []
             if chat_query.include_sources:
-                sources = self._build_source_references(analysis, chat_query.question)
+                sources = self._build_source_references(relevant_chunks[:chat_query.max_results])
             
             processing_time = (time.time() - start_time) * 1000
             logger.success(f"Query processed in {processing_time:.2f}ms")
@@ -126,16 +134,99 @@ class ChatService:
             logger.error(f"Error processing query: {str(e)}")
             raise
     
-    def _build_repository_context(self, analysis, question: str) -> str:
+    def _chunk_repository_files(
+        self,
+        analysis,
+        chunk_size: int = 40,
+        overlap: int = 10
+    ) -> List[Dict[str, Any]]:
         """
-        Build context from repository analysis
-        
-        Args:
-            analysis: Repository analysis data
-            question: User question
-            
-        Returns:
-            Context string for Groq
+        Split repository files into overlapping line-numbered chunks for RAG retrieval.
+        """
+        chunks: List[Dict[str, Any]] = []
+        step = max(1, chunk_size - overlap)
+
+        for file in analysis.files:
+            if not file.content or not file.content.strip():
+                continue
+
+            lines = file.content.splitlines()
+            total_lines = len(lines)
+            if total_lines == 0:
+                continue
+
+            for start_idx in range(0, total_lines, step):
+                end_idx = min(start_idx + chunk_size, total_lines)
+                chunk_text = "\n".join(lines[start_idx:end_idx]).strip()
+                if chunk_text:
+                    chunks.append({
+                        "file_path": file.path,
+                        "language": file.language or "",
+                        "start_line": start_idx + 1,  # 1-indexed start line
+                        "end_line": end_idx,          # 1-indexed end line
+                        "content": chunk_text
+                    })
+                if end_idx == total_lines:
+                    break
+
+        return chunks
+
+    def _retrieve_relevant_chunks(
+        self,
+        analysis,
+        question: str,
+        top_k: int = 5
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieve top-k code chunks using TF-IDF cosine similarity with exact line citations.
+        """
+        chunks = self._chunk_repository_files(analysis)
+        if not chunks:
+            return []
+
+        try:
+            from sklearn.feature_extraction.text import TfidfVectorizer
+            from sklearn.metrics.pairwise import cosine_similarity
+
+            corpus = [f"{c['file_path']}\n{c['content']}" for c in chunks]
+            vectorizer = TfidfVectorizer(stop_words="english", ngram_range=(1, 2))
+            tfidf_matrix = vectorizer.fit_transform(corpus + [question])
+
+            query_vec = tfidf_matrix[-1]
+            doc_vecs = tfidf_matrix[:-1]
+            scores = cosine_similarity(query_vec, doc_vecs).flatten()
+
+            scored_chunks = []
+            for chunk, score in zip(chunks, scores):
+                if score > 0.01:
+                    item = dict(chunk)
+                    item["relevance_score"] = round(float(score), 4)
+                    scored_chunks.append(item)
+
+            scored_chunks.sort(key=lambda x: x["relevance_score"], reverse=True)
+            return scored_chunks[:top_k]
+
+        except Exception as e:
+            logger.warning(f"TF-IDF retrieval fallback triggered: {e}")
+            keywords = [w for w in question.lower().split() if len(w) > 3]
+            scored_chunks = []
+            for chunk in chunks:
+                haystack = f"{chunk['file_path']} {chunk['content']}".lower()
+                matches = sum(1 for kw in keywords if kw in haystack)
+                if matches > 0:
+                    item = dict(chunk)
+                    item["relevance_score"] = round(min(1.0, matches / max(1, len(keywords))), 4)
+                    scored_chunks.append(item)
+            scored_chunks.sort(key=lambda x: x["relevance_score"], reverse=True)
+            return scored_chunks[:top_k]
+
+    def _build_repository_context(
+        self,
+        analysis,
+        relevant_chunks: List[Dict[str, Any]]
+    ) -> str:
+        """
+        Build context from repository analysis and retrieved code chunks.
         """
         context_parts = []
         
@@ -183,62 +274,23 @@ class ChatService:
             context_parts.extend(lines)
             context_parts.append("")
         
-        # Sample file contents (if available and relevant)
-        relevant_files = self._find_relevant_files(analysis, question)
-        if relevant_files:
-            context_parts.append("Relevant Code Samples:")
-            for file in relevant_files[:3]:
-                context_parts.append(f"\nFile: {file.path}")
-                context_parts.append(f"Language: {file.language}")
-                if file.content:
-                    # Include first 500 chars of content
-                    content_preview = file.content[:500]
-                    context_parts.append(f"```{file.language or ''}")
-                    context_parts.append(content_preview)
-                    if len(file.content) > 500:
-                        context_parts.append("... (truncated)")
-                    context_parts.append("```")
+        # Retrieved code chunks with exact line citations
+        if relevant_chunks:
+            context_parts.append("Relevant Code Chunks (with exact line numbers):")
+            for chunk in relevant_chunks[:5]:
+                context_parts.append(
+                    f"\nFile: {chunk['file_path']} "
+                    f"(Lines {chunk['start_line']}-{chunk['end_line']}, "
+                    f"Relevance: {chunk['relevance_score']:.2f})"
+                )
+                context_parts.append(f"```{chunk['language']}")
+                content_preview = chunk["content"][:1200]
+                context_parts.append(content_preview)
+                if len(chunk["content"]) > 1200:
+                    context_parts.append("... (truncated)")
+                context_parts.append("```")
         
         return "\n".join(context_parts)
-    
-    def _find_relevant_files(self, analysis, question: str) -> List:
-        """
-        Find files relevant to the question based on keywords
-        
-        Args:
-            analysis: Repository analysis
-            question: User question
-            
-        Returns:
-            List of relevant files
-        """
-        question_lower = question.lower()
-        keywords = question_lower.split()
-        
-        relevant_files = []
-        
-        for file in analysis.files:
-            if not file.content:
-                continue
-            
-            # Check if file path or content contains keywords
-            file_path_lower = file.path.lower()
-            content_lower = file.content.lower() if file.content else ""
-            
-            relevance_score = 0
-            for keyword in keywords:
-                if len(keyword) > 3:  # Only consider meaningful keywords
-                    if keyword in file_path_lower:
-                        relevance_score += 2
-                    if keyword in content_lower:
-                        relevance_score += 1
-            
-            if relevance_score > 0:
-                relevant_files.append((file, relevance_score))
-        
-        # Sort by relevance and return top files
-        relevant_files.sort(key=lambda x: x[1], reverse=True)
-        return [file for file, score in relevant_files[:5]]
     
     def _generate_answer_with_groq(
         self,
@@ -262,7 +314,7 @@ class ChatService:
 
 Your role:
 - Provide clear, accurate answers about the codebase
-- Reference specific files and code when relevant
+- Reference specific files and line ranges when relevant
 - Explain technical concepts in an accessible way
 - Be concise but thorough
 - If you're not certain, say so
@@ -287,7 +339,7 @@ Please provide a helpful answer based on the repository information above."""
                         "content": user_prompt
                     }
                 ],
-                model="openai/gpt-oss-120b",
+                model=settings.groq_model,
                 temperature=settings.temperature,
                 max_tokens=settings.max_tokens,
                 top_p=settings.top_p
@@ -304,35 +356,25 @@ Please provide a helpful answer based on the repository information above."""
     
     def _build_source_references(
         self,
-        analysis,
-        question: str
+        relevant_chunks: List[Dict[str, Any]]
     ) -> List[SourceReference]:
         """
-        Build source references from relevant files
-        
-        Args:
-            analysis: Repository analysis
-            question: User question
-            
-        Returns:
-            List of source references
+        Build source references with exact line numbers and computed similarity scores.
         """
         sources = []
-        relevant_files = self._find_relevant_files(analysis, question)
         
-        for file in relevant_files[:5]:
-            # Create preview (first 200 chars)
-            preview = file.content.strip()[:200] if file.content else ""
-            if len(file.content or "") > 200:
+        for chunk in relevant_chunks:
+            preview = chunk["content"].strip()[:250]
+            if len(chunk["content"]) > 250:
                 preview += "..."
             
             source = SourceReference(
-                file_path=file.path,
-                start_line=1,
-                end_line=file.line_count,
-                relevance_score=0.8,  # Placeholder score
+                file_path=chunk["file_path"],
+                start_line=chunk["start_line"],
+                end_line=chunk["end_line"],
+                relevance_score=chunk["relevance_score"],
                 content_preview=preview,
-                language=file.language
+                language=chunk["language"]
             )
             
             sources.append(source)
@@ -407,6 +449,3 @@ Please provide a helpful answer based on the repository information above."""
 
 # Global instance
 chat_service = ChatService()
-
-
-# Made with Bob
