@@ -365,7 +365,7 @@ def render_compact_explorer(node: Dict[str, Any], path: str = "", depth: int = 0
     items = sorted(node.items(), key=lambda x: (x[1]['type'] != 'dir', x[0].lower()))
     
     for name, item in items:
-        indent = "　" * depth  # Use full-width space for indentation
+        indent = " " * depth  # Use full-width space for indentation
         
         if item['type'] == 'dir':
             # Directory
@@ -550,7 +550,7 @@ def render_ai_insights():
                 st.session_state.insights_data = result.get('data', {})
             else:
                 st.session_state.insights_data = {}
-                show_warning_message(f"Insights generation failed")
+                show_warning_message("Insights generation failed")
         except Exception as e:
             error_msg = str(e)
             print(f"[Frontend] Insights error: {error_msg}")
@@ -613,16 +613,16 @@ def render_ai_status():
         
         if chat_available:
             st.session_state.ai_ready = True
-            show_success_message("✅ Groq API connected! You can now ask questions about the repository.")
+            show_success_message("Groq API connected! You can now ask questions about the repository.")
         else:
             st.session_state.ai_ready = False
-            show_warning_message("⚠️ Groq API not configured")
+            show_warning_message("Groq API not configured")
             st.info("""
             **To enable AI chat features:**
-            1. Get an API key from https://console.groq.com/keys
-            2. Create a `.env` file in the project root
-            3. Add: `GROQ_API_KEY=your-api-key-here`
-            4. Restart the backend server
+1. Get an API key from https://console.groq.com/keys
+2. Create a `.env` file in the project root
+3. Add: `GROQ_API_KEY=your-api-key-here`
+4. Restart the backend server
             """)
     
     except Exception as e:
@@ -640,31 +640,24 @@ def render_chat_interface():
     st.info("💡 Using Groq LLaMA 3 to answer questions about your repository")
     
     # Suggested questions
-    with st.expander("💡 Suggested Questions", expanded=False):
+    with st.expander("💡 Suggested Questions", expanded=True):
         try:
             suggestions = api.get_suggested_questions(st.session_state.repo_id)
             questions = suggestions.get('suggestions', [])
             
             cols = st.columns(2)
-            for idx, question in enumerate(questions[:6]):
+            for idx, suggestion in enumerate(questions[:6]):
                 with cols[idx % 2]:
-                    if st.button(f"💭 {question}", key=f"suggest_{idx}"):
-                        # Auto-submit: store the question AND a flag to trigger chat
-                        st.session_state.selected_question = question
-                        st.session_state.auto_submit_question = True
+                    if st.button(f"💭 {suggestion}", key=f"suggest_{idx}", use_container_width=True):
+                        st.session_state["pending_question"] = suggestion
+                        st.session_state["chat_input"] = suggestion
                         st.rerun()
         except Exception as e:
             st.caption(f"Could not load suggestions: {str(e)}")
     
     # Chat input
-    default_question = st.session_state.get('selected_question', '')
-    auto_submit = st.session_state.pop('auto_submit_question', False)
-    if 'selected_question' in st.session_state:
-        del st.session_state.selected_question
-    
-    question = st.text_input(
+    user_question = st.text_input(
         "Ask a question about the repository:",
-        value=default_question,
         placeholder="e.g., Where is authentication implemented?",
         key="chat_input"
     )
@@ -677,23 +670,23 @@ def render_chat_interface():
             st.session_state.chat_history = []
             st.rerun()
     
-    # Trigger query either from button click OR from suggested question auto-submit
-    should_ask = (ask_button or auto_submit) and bool(question)
+    # Check if a suggested question button was clicked OR user clicked Ask Question
+    auto_question = st.session_state.pop("pending_question", None)
+    active_question = (auto_question or user_question or "").strip()
+    should_ask = bool(auto_question) or (ask_button and bool(active_question))
 
     if should_ask:
-        # Validate repo_id exists
         if not st.session_state.repo_id:
             show_error_message("No repository analyzed. Please analyze a repository first.")
         else:
             with st.spinner("🤔 Thinking..."):
                 try:
-                    # Debug logging
                     print(f"[Frontend] Sending query with repo_id: {st.session_state.repo_id}")
-                    print(f"[Frontend] Question: {question}")
+                    print(f"[Frontend] Question: {active_question}")
 
                     response = api.query_repository(
                         st.session_state.repo_id,
-                        question,
+                        active_question,
                         max_results=5,
                         include_sources=True
                     )
@@ -701,9 +694,8 @@ def render_chat_interface():
                     print(f"[Frontend] Response received: {response.get('success')}")
 
                     if response.get('success'):
-                        # Add to history
                         st.session_state.chat_history.append({
-                            'question': question,
+                            'question': active_question,
                             'answer': response.get('answer'),
                             'sources': response.get('sources', []),
                             'time': response.get('processing_time_ms', 0)
@@ -718,12 +710,10 @@ def render_chat_interface():
                     print(f"[Frontend] Error: {error_msg}")
                     show_error_message(f"Chat Error: {error_msg}")
 
-                    # Show detailed error for debugging
                     with st.expander("🔍 Error Details"):
                         st.code(error_msg)
                         st.write(f"Repo ID used by frontend: `{st.session_state.repo_id}`")
-                        st.write(f"Question: {question}")
-                        # Show what the backend cache actually contains
+                        st.write(f"Question: {active_question}")
                         try:
                             known = api.list_repositories()
                             backend_ids = [
@@ -732,7 +722,6 @@ def render_chat_interface():
                             ]
                             st.write(f"Backend cache contains: {backend_ids}")
                             
-                            # Auto-detect if backend was restarted and cache is empty
                             if st.session_state.repo_id not in backend_ids:
                                 st.error("⚠️ The backend server has forgotten this repository (likely due to a server restart). Please click **🗑️ Clear Repository** in the sidebar and re-analyze it.")
                         except Exception as cache_err:
@@ -795,17 +784,17 @@ def main():
         **Repo Intelligence** helps you understand any GitHub repository using advanced AI technology.
         
         ### 🎯 Features:
-        - 📊 **Repository Analysis** - Get instant insights about any codebase
-        - 🛠️ **Technology Detection** - Identify frameworks, languages, and tools
-        - 📈 **Statistics & Metrics** - Understand repository complexity
-        - 🤖 **AI-Powered Q&A** - Ask questions and get contextual answers
-        - 📚 **Source Attribution** - See exactly where information comes from
+- 📊 **Repository Analysis** - Get instant insights about any codebase
+- 🛠️ **Technology Detection** - Identify frameworks, languages, and tools
+- 📈 **Statistics & Metrics** - Understand repository complexity
+- 🤖 **AI-Powered Q&A** - Ask questions and get contextual answers
+- 📚 **Source Attribution** - See exactly where information comes from
         
         ### Get Started:
-        1. Enter a GitHub repository URL above
-        2. Click "Analyze Repository"
-        3. Prepare AI features
-        4. Start asking questions!
+1. Enter a GitHub repository URL above
+2. Click "Analyze Repository"
+3. Prepare AI features
+4. Start asking questions!
         
         Try one of the sample repositories from the sidebar to see it in action! 👈
         """)
@@ -813,6 +802,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-# Made with Bob
