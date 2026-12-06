@@ -19,7 +19,7 @@ class APIClient:
     - Loading state management
     """
     
-    def __init__(self, base_url: str = "https://code-orbit-ai.onrender.com"):
+    def __init__(self, base_url: str = "https://code-orbit-ai-h961.onrender.com"):
         """
         Initialize API client
         
@@ -114,7 +114,7 @@ class APIClient:
         response = requests.delete(endpoint, timeout=30)
         return self._handle_response(response)
     
-    # Chat Endpoints (OpenAI-based)
+    # Chat Endpoints (Groq-based)
     
     def query_repository(
         self,
@@ -164,7 +164,7 @@ class APIClient:
         """Check API health"""
         try:
             endpoint = f"{self.base_url}/health"
-            response = requests.get(endpoint, timeout=5)
+            response = requests.get(endpoint, timeout=60)
             return self._handle_response(response)
         except Exception as e:
             print(f"[API] Health check failed: {str(e)}")
@@ -184,7 +184,7 @@ class APIClient:
         """Get AI system status from backend"""
         endpoint = f"{self.base_url}/api/chat/health"
         try:
-            response = requests.get(endpoint, timeout=5)
+            response = requests.get(endpoint, timeout=60)
             return self._handle_response(response)
         except Exception as e:
             print(f"[API] AI status unavailable: {str(e)}")
@@ -207,6 +207,3 @@ class APIClient:
 def get_api_client() -> APIClient:
     """Get cached API client instance"""
     return APIClient()
-
-
-# Made with Bob
