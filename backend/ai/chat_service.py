@@ -287,7 +287,7 @@ Please provide a helpful answer based on the repository information above."""
                         "content": user_prompt
                     }
                 ],
-                model="llama-3.1-8b-instant",
+                model="openai/gpt-oss-120b",
                 temperature=settings.temperature,
                 max_tokens=settings.max_tokens,
                 top_p=settings.top_p
